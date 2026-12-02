@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 from server import ChatServer
 
 ROOT = Path(__file__).parent / "web"
-SESSION_IDLE_SECONDS = 30 * 60
+SESSION_IDLE_SECONDS = 60
 
 
 class Session:
@@ -69,7 +69,7 @@ class App(ThreadingHTTPServer):
         self.cleanup_thread.start()
 
     def expire_sessions(self):
-        while not self.cleanup_stop.wait(min(30, self.idle_seconds)):
+        while not self.cleanup_stop.wait(min(1, self.idle_seconds)):
             self.expire_once()
 
     def expire_once(self):
@@ -109,10 +109,14 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.guard:
             value = self.server.sessions.get(token)
             if value:
-                value.last_seen = time.monotonic()
-        if not value:
-            raise ValueError("会话已失效，请重新登录")
-        return value
+                now = time.monotonic()
+                if now - value.last_seen < self.server.idle_seconds:
+                    value.last_seen = now
+                    return value
+                del self.server.sessions[token]
+        if value:
+            value.close()
+        raise ValueError("会话已失效，请重新登录")
 
     def do_GET(self):
         if self.path == "/api/events":
@@ -132,12 +136,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.reply(401, {"error": str(exc)})
             return
-        path = {"/": "index.html", "/style.css": "style.css", "/app.js": "app.js"}.get(self.path)
+        assets = {"/": "index.html", "/login": "index.html", "/register": "index.html",
+                  "/style.css": "style.css", "/app.js": "app.js", "/markdown.js": "markdown.js",
+                  "/principle.js": "principle.js"}
+        path = assets.get(self.path)
         if path is None:
             self.send_error(404)
             return
         content = (ROOT / path).read_bytes()
-        mime = {"index.html": "text/html", "style.css": "text/css", "app.js": "application/javascript"}[path]
+        mime = {".html": "text/html", ".css": "text/css",
+                ".js": "application/javascript"}[Path(path).suffix]
         self.send_response(200)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
@@ -174,7 +182,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, {"ok": True})
             else:
                 session = self.session()
-                if data.get("type") not in ("room", "dm", "history", "list", "agent", "search"):
+                if data.get("type") not in (
+                    "room", "dm", "history", "list", "agent", "search", "clear_history",
+                    "conversations", "resume", "mark_read", "message_detail", "summary_plan", "set_summary_plan",
+                ):
                     raise ValueError("消息类型无效")
                 session.send(data)
                 self.reply(200, {"ok": True})

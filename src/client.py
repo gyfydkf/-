@@ -12,13 +12,15 @@ def display(obj):
         m=obj["message"]
         context="群聊" if m["room"]=="lobby" else f'私聊 {m["sender"]} → {m["target"]}'
         tag=" [离线消息]" if obj.get("offline") else ""
-        print(f'[{m["time"]}] [{context}] {m["sender"]}: {m["text"]}{tag}',flush=True)
+        author = "Agent" if m.get("is_agent") else m["sender"]
+        print(f'[{m["time"]}] [{context}] {author}: {m["text"]}{tag}',flush=True)
     elif kind=="tool_call":
         print(f'[工具调用 #{obj["id"]}] {obj["tool"]} {obj["args"]} → {obj["result"]}',flush=True)
     elif kind in ("history","search"):
         print(f'[{kind}] {len(obj["messages"])} 条记录',flush=True)
         for row in obj["messages"]:
-            print(f'  #{row["id"]} {row["sender"]}: {row["text"]}',flush=True)
+            author = "Agent" if row.get("is_agent") else row["sender"]
+            print(f'  #{row["id"]} {author}: {row["text"]}',flush=True)
     elif kind=="users":
         print("在线用户："+", ".join(obj["users"]),flush=True)
     elif kind=="presence":

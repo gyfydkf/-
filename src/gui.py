@@ -143,9 +143,10 @@ class ChatUI:
                 kind=obj.get("type")
                 if kind=="message":
                     msg=obj["message"]
-                    tag="agent" if msg["sender"]=="Agent" else None
+                    author = "Agent" if msg.get("is_agent") else msg["sender"]
+                    tag = "agent" if author == "Agent" else None
                     scope="大厅" if msg["room"]=="lobby" else f'{msg["sender"]}→{msg["target"]}'
-                    self.add(f'[{scope}] {msg["sender"]}: {msg["text"]}\n',tag)
+                    self.add(f'[{scope}] {author}: {msg["text"]}\n',tag)
                 elif kind=="users":
                     users=obj["users"]
                     self.target.configure(values=["大厅（群聊）"]+[n for n in users if n!=self.name])
@@ -156,7 +157,8 @@ class ChatUI:
                 elif kind in ("history","search"):
                     self.add(f'[{kind}] {len(obj["messages"])} 条\n',"system")
                     for msg in obj["messages"]:
-                        self.add(f'  {msg["sender"]}: {msg["text"]}\n')
+                        author = "Agent" if msg.get("is_agent") else msg["sender"]
+                        self.add(f'  {author}: {msg["text"]}\n')
                 elif kind=="tool_call":
                     self.add(f'[真实工具调用 #{obj["id"]}] {obj["tool"]} → {obj["result"]}\n',"tool")
                 elif kind=="pong":
