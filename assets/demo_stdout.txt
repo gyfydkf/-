@@ -1,0 +1,28 @@
+SERVER listening 127.0.0.1:38457
+SERVER listening 127.0.0.1:38457 [ephemeral demo port]
+alice> {"type": "register", "name": "alice"}
+alice< {"type": "auth_ok", "name": "alice", "request_id": null}
+bob> {"type": "register", "name": "bob"}
+bob< {"type": "auth_ok", "name": "bob", "request_id": null}
+carol> {"type": "register", "name": "carol"}
+carol< {"type": "auth_ok", "name": "carol", "request_id": null}
+alice> {"type": "list"}
+alice< {"type": "users", "users": ["alice", "bob", "carol"], "request_id": null}
+alice> {"type": "room", "text": "周五提交计算机网络实验报告"}
+bob< [lobby] alice: 周五提交计算机网络实验报告
+bob> {"type": "room", "text": "Bob 负责现场演示，Carol 负责测试"}
+alice< [lobby] bob: Bob 负责现场演示，Carol 负责测试
+alice> {"type": "dm", "to": "bob", "text": "私聊：演示前检查服务器地址"}
+bob< [dm] alice: 私聊：演示前检查服务器地址
+carol! 强制断开 TCP 连接
+alice> {"type": "list"}
+alice< {"type": "users", "users": ["alice", "bob"], "request_id": null}
+alice> {"type": "room", "text": "@Agent 提取待办"}
+TOOL #1 actor=alice read_chat_history args={'room': 'lobby', 'limit': 30} result={'count': 3, 'ids': [1, 2, 4]}
+bob< TOOL #1 read_chat_history => {'count': 3, 'ids': [1, 2, 4]}
+bob< [lobby] Agent: 待办提取（基于聊天原文）：
+1. alice: 周五提交计算机网络实验报告
+2. bob: Bob 负责现场演示，Carol 负责测试
+alice> {"type": "search", "room": "lobby", "query": "负责"}
+alice< search: 2 matches; IDs [2, 5]
+DB audit: {'id': 1, 'tool': 'read_chat_history', 'result': '{"count": 3, "ids": [1, 2, 4]}'}

@@ -1,0 +1,98 @@
+[
+  {
+    "second": 0.01,
+    "text": "SERVER listening 127.0.0.1:38457 [ephemeral demo port]"
+  },
+  {
+    "second": 0.02,
+    "text": "alice> {\"type\": \"register\", \"name\": \"alice\"}"
+  },
+  {
+    "second": 0.06,
+    "text": "alice< {\"type\": \"auth_ok\", \"name\": \"alice\", \"request_id\": null}"
+  },
+  {
+    "second": 0.06,
+    "text": "bob> {\"type\": \"register\", \"name\": \"bob\"}"
+  },
+  {
+    "second": 0.13,
+    "text": "bob< {\"type\": \"auth_ok\", \"name\": \"bob\", \"request_id\": null}"
+  },
+  {
+    "second": 0.13,
+    "text": "carol> {\"type\": \"register\", \"name\": \"carol\"}"
+  },
+  {
+    "second": 0.21,
+    "text": "carol< {\"type\": \"auth_ok\", \"name\": \"carol\", \"request_id\": null}"
+  },
+  {
+    "second": 0.21,
+    "text": "alice> {\"type\": \"list\"}"
+  },
+  {
+    "second": 0.21,
+    "text": "alice< {\"type\": \"users\", \"users\": [\"alice\", \"bob\", \"carol\"], \"request_id\": null}"
+  },
+  {
+    "second": 0.21,
+    "text": "alice> {\"type\": \"room\", \"text\": \"周五提交计算机网络实验报告\"}"
+  },
+  {
+    "second": 0.21,
+    "text": "bob< [lobby] alice: 周五提交计算机网络实验报告"
+  },
+  {
+    "second": 0.21,
+    "text": "bob> {\"type\": \"room\", \"text\": \"Bob 负责现场演示，Carol 负责测试\"}"
+  },
+  {
+    "second": 0.25,
+    "text": "alice< [lobby] bob: Bob 负责现场演示，Carol 负责测试"
+  },
+  {
+    "second": 0.25,
+    "text": "alice> {\"type\": \"dm\", \"to\": \"bob\", \"text\": \"私聊：演示前检查服务器地址\"}"
+  },
+  {
+    "second": 0.25,
+    "text": "bob< [dm] alice: 私聊：演示前检查服务器地址"
+  },
+  {
+    "second": 0.25,
+    "text": "carol! 强制断开 TCP 连接"
+  },
+  {
+    "second": 0.46,
+    "text": "alice> {\"type\": \"list\"}"
+  },
+  {
+    "second": 0.46,
+    "text": "alice< {\"type\": \"users\", \"users\": [\"alice\", \"bob\"], \"request_id\": null}"
+  },
+  {
+    "second": 0.46,
+    "text": "alice> {\"type\": \"room\", \"text\": \"@Agent 提取待办\"}"
+  },
+  {
+    "second": 0.46,
+    "text": "bob< TOOL #1 read_chat_history => {'count': 3, 'ids': [1, 2, 4]}"
+  },
+  {
+    "second": 0.46,
+    "text": "bob< [lobby] Agent: 待办提取（基于聊天原文）：\n1. alice: 周五提交计算机网络实验报告\n2. bob: Bob 负责现场演示，Carol 负责测试"
+  },
+  {
+    "second": 0.46,
+    "text": "alice> {\"type\": \"search\", \"room\": \"lobby\", \"query\": \"负责\"}"
+  },
+  {
+    "second": 0.5,
+    "text": "alice< search: 2 matches; IDs [2, 5]"
+  },
+  {
+    "second": 0.5,
+    "text": "DB audit: {'id': 1, 'tool': 'read_chat_history', 'result': '{\"count\": 3, \"ids\": [1, 2, 4]}'}"
+  }
+]

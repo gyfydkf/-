@@ -1,0 +1,18 @@
+# Local account and message data; never upload these files.
+chat.db
+chat.db-*
+*.db-journal
+
+# Python and local environments.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local secrets and editor files.
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+*.log
