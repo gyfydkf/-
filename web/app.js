@@ -9,7 +9,7 @@ if (location.protocol === 'file:') {
 const state = {
   token: '', name: '', room: 'lobby', peer: null, active: false,
   history: new Map(), seen: new Set(), clearedThrough: new Map(), agentHistory: new Map(),
-  conversations: new Map(), online: [], visit: 0, view: null, conversationTimer: undefined,
+  conversations: new Map(), online: [], mentionNames: [], visit: 0, view: null, conversationTimer: undefined,
 };
 const agentNote = $('agent-messages').firstElementChild;
 
@@ -27,10 +27,12 @@ async function api(path, data){ const res=await fetch('/api/'+path,{method:'POST
 function applyHistoryCutoff(scope, cutoff) {
   if (cutoff <= (state.clearedThrough.get(scope) || 0)) return;
   state.clearedThrough.set(scope, cutoff);
+  if (scope === 'lobby') clearMentionNotice(cutoff);
   const rows = state.history.get(scope) || [];
   state.history.set(scope, rows.filter(message => {
     if (message.id > cutoff) return true;
     state.seen.delete(message.id);
+    if (message.attachment) forgetAttachmentPreview(message.id);
     return false;
   }));
 }
@@ -55,6 +57,7 @@ function renderMessages(position = 'auto') {
     empty.className = 'empty';
     empty.innerHTML = '<b>✦</b>还没有消息，发一句话开始聊天吧';
     host.replaceChildren(empty);
+    watchAttachmentPreviews(host);
     return;
   }
   const fragment = document.createDocumentFragment();
@@ -91,8 +94,9 @@ function renderMessages(position = 'auto') {
         return sourceButton(id);
       },
     } : undefined;
-    if (isAgent) renderAgentMarkdown(bubble, message.text, references);
-    else bubble.textContent = message.text;
+    if (message.attachment) renderAttachment(bubble, message);
+    else if (isAgent) renderAgentMarkdown(bubble, message.text, references);
+    else renderMentionText(bubble, message);
     content.append(meta, bubble);
     const remaining = sources.filter(id => !linked.has(id));
     if (remaining.length) content.append(summaryReferences(remaining));
@@ -100,6 +104,7 @@ function renderMessages(position = 'auto') {
     fragment.append(row);
   }
   host.replaceChildren(fragment);
+  watchAttachmentPreviews(host);
   if (position === 'unread') revealMessage(state.view.firstUnread);
   else if (position === 'end' || (position === 'auto' && atEnd)) host.scrollTop = host.scrollHeight;
   else host.scrollTop = previousTop;
@@ -193,6 +198,7 @@ function handleResume(obj) {
   const initial = !view.ready;
   if (initial) {
     for (const message of state.history.get(scope) || []) {
+      if (message.id > view.read) showMentionNotice(message);
       if (message.id > view.read && (message.is_agent || message.sender !== state.name) &&
           (view.firstUnread === null || message.id < view.firstUnread)) {
         view.firstUnread = message.id;
@@ -203,12 +209,14 @@ function handleResume(obj) {
   view.ready = true;
   view.loading = false;
   renderMessages(initial && view.firstUnread ? 'unread' : initial ? 'end' : 'auto');
+  jumpPendingMention();
   acknowledgeViewed();
 }
 
 function acknowledgeViewed() {
   const view = state.view;
-  if (!state.active || !view?.ready || view.loading || document.hidden || !nearChatEnd()) return;
+  if (!state.active || !view?.ready || view.loading || document.hidden ||
+      location.pathname === '/settings' || !nearChatEnd()) return;
   const latest = (state.history.get(key()) || []).at(-1);
   if (!latest || latest.id <= Math.max(view.read, view.ack)) return;
   if (latest.id > view.covered) {
@@ -229,7 +237,13 @@ function refreshConversations() {
   }, 80);
 }
 
+function selectRoom(room, peer = null) {
+  if (location.pathname === '/settings') goToAppPage('/');
+  setRoom(room, peer);
+}
+
 function setRoom(room, peer = null) {
+  $('conversation-menu').open = false;
   state.room = room;
   state.peer = peer;
   $('room-title').textContent = room === 'lobby' ? '聊天大厅' : peer;
@@ -237,7 +251,10 @@ function setRoom(room, peer = null) {
   $('agent-scope').textContent = room === 'lobby' ? '当前：聊天大厅' : '当前：与 ' + peer + ' 的私聊';
   $('lobby-nav').classList.toggle('active', room === 'lobby');
   document.querySelectorAll('.user').forEach(el => el.classList.toggle('active', room === 'dm' && el.dataset.name === peer));
-  messageInput.placeholder = room === 'lobby' ? '发送消息，或输入 @ 提问…' : '发送给 ' + peer + '，或输入 @ 提问…';
+  messageInput.placeholder = room === 'lobby' ? '发送消息，或输入 @ 提及成员…' : '发送给 ' + peer + '，或输入 @ 提问…';
+  $('compose-hint').textContent = room === 'lobby' ?
+    'Enter 发送 · 输入 @ 选择成员或 Agent' : 'Enter 发送 · 输入 @ 选择 Agent';
+  setMentionOpen(false);
   startResume();
   renderMessages('end');
   renderAgentEntries();
@@ -279,7 +296,7 @@ function renderConversations() {
       count.setAttribute('aria-hidden', 'true');
       button.append(count);
     }
-    button.onclick = () => setRoom('dm', name);
+    button.onclick = () => selectRoom('dm', name);
     host.append(button);
   }
 }
@@ -322,10 +339,15 @@ function showLogin(message) {
   state.agentHistory.clear();
   state.conversations.clear();
   state.online = [];
+  state.mentionNames = [];
   state.view = null;
   clearTimeout(state.conversationTimer);
   state.conversationTimer = undefined;
   closeSummaryDialog();
+  resetAccountSettings();
+  resetAttachments();
+  resetMentionNotice();
+  $('conversation-menu').open = false;
   sessionStorage.removeItem('linkroom-session');
   messageInput.value = '';
   $('agent-input').value = '';
@@ -341,14 +363,17 @@ function showLogin(message) {
 
 function event(obj) {
   switch (obj.type) {
-    case 'message':
-      if (addMessage(obj.message) === key() && state.view?.ready) {
+    case 'message': {
+      const scope = addMessage(obj.message);
+      if (scope) showMentionNotice(obj.message);
+      if (scope === key() && state.view?.ready) {
         renderMessages();
         acknowledgeViewed();
       }
       if (obj.message.summary_sources) refreshSummaryDialog();
       refreshConversations();
       break;
+    }
     case 'conversations':
       state.conversations = new Map(obj.conversations.map(room => [conversationKey(room.room, room.peer), room]));
       renderConversations();
@@ -368,6 +393,9 @@ function event(obj) {
         renderMessages('keep');
         revealMessage(obj.message.id, true);
       }
+      break;
+    case 'account_settings':
+      renderAccountSettings(obj);
       break;
     case 'summary_plan':
       renderSummaryPlan(obj);
@@ -393,6 +421,11 @@ function event(obj) {
       break;
     case 'presence':
       api('send', {type: 'list'}).catch(() => {});
+      api('send', {type: 'mention_users'}).catch(() => {});
+      break;
+    case 'mention_users':
+      state.mentionNames = obj.users;
+      if (document.activeElement === messageInput) refreshMention();
       break;
     case 'history': {
       const scope = conversationKey(obj.room, obj.peer);
@@ -415,7 +448,7 @@ function event(obj) {
       break;
     }
     case 'error':
-      if (!summaryError(obj.request_id, obj.error)) toast(obj.error);
+      if (!summaryError(obj.request_id, obj.error) && !accountError(obj.request_id, obj.error)) toast(obj.error);
       break;
     case 'closed':
       showLogin('连接已关闭，请重新登录');
@@ -439,6 +472,8 @@ async function poll(token) {
       if (failures) {
         startResume();
         refreshConversations();
+        api('send', {type: 'mention_users'}).catch(() => {});
+        if (accountPageOpen() && !pendingAccountRequest) withAccountRequest('account_settings');
       }
       failures = 0;
       $('connection').textContent = '● 已连接';
@@ -458,8 +493,7 @@ async function poll(token) {
 }
 
 function enter(name) {
-  if (location.pathname !== '/') history.replaceState(null, '', '/');
-  document.title = 'LinkRoom · 智能聊天室';
+  if (location.pathname !== '/' && location.pathname !== '/settings') history.replaceState(null, '', '/');
   state.name = name;
   state.active = true;
   $('my-name').textContent = name;
@@ -467,7 +501,9 @@ function enter(name) {
   $('login').classList.add('hidden');
   $('app').classList.remove('hidden');
   setRoom('lobby');
+  showAppPage();
   refreshConversations();
+  api('send', {type: 'mention_users'}).catch(() => {});
   api('send', {type: 'list'}).catch(error => toast(error.message));
   poll(state.token);
 }
@@ -510,85 +546,9 @@ $('logout').onclick = async () => {
   try { await api('logout', {}); } catch {}
   showLogin('已退出登录');
 };
-$('lobby-nav').onclick = () => setRoom('lobby');
+$('lobby-nav').onclick = () => selectRoom('lobby');
 
 const messageInput = $('message-input');
-const mentionMenu = $('mention-menu');
-const mentionOption = $('mention-agent');
-const agentMention = '@Agent';
-let composing = false;
-
-function currentMention() {
-  const {value, selectionStart: caret, selectionEnd, maxLength} = messageInput;
-  if (caret !== selectionEnd) return null;
-
-  const match = /(?:^|[^\w.%+@＠-])[@＠](\w*)$/.exec(value.slice(0, caret));
-  if (!match) return null;
-
-  const prefix = match[1];
-  const suffix = /^\w*/.exec(value.slice(caret))[0];
-  if (!'agent'.startsWith((prefix + suffix).toLowerCase())) return null;
-
-  const start = caret - prefix.length - 1;
-  const end = caret + suffix.length;
-  const replacement = /\s/.test(value.charAt(end)) ? agentMention : agentMention + ' ';
-  if (value.length - (end - start) + replacement.length > maxLength) return null;
-  return {start, end, replacement};
-}
-
-function setMentionOpen(open) {
-  mentionMenu.hidden = !open;
-  messageInput.setAttribute('aria-expanded', String(open));
-  if (open) {
-    messageInput.setAttribute('aria-activedescendant', mentionOption.id);
-  } else {
-    messageInput.removeAttribute('aria-activedescendant');
-  }
-}
-
-function refreshMention() {
-  setMentionOpen(!composing && document.activeElement === messageInput && currentMention() !== null);
-}
-
-function selectAgentMention() {
-  const mention = currentMention();
-  setMentionOpen(false);
-  if (!mention) return;
-
-  const {start, end, replacement} = mention;
-  messageInput.setRangeText(replacement, start, end);
-  const caret = start + agentMention.length + 1;
-  messageInput.focus();
-  messageInput.setSelectionRange(caret, caret);
-}
-
-messageInput.addEventListener('input', refreshMention);
-messageInput.addEventListener('click', refreshMention);
-messageInput.addEventListener('keyup', event => {
-  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) refreshMention();
-});
-messageInput.addEventListener('blur', () => setMentionOpen(false));
-messageInput.addEventListener('compositionstart', () => {
-  composing = true;
-  setMentionOpen(false);
-});
-messageInput.addEventListener('compositionend', () => {
-  composing = false;
-  refreshMention();
-});
-messageInput.addEventListener('keydown', event => {
-  if (composing || event.isComposing || mentionMenu.hidden) return;
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    setMentionOpen(false);
-  } else if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) {
-    event.preventDefault();
-    selectAgentMention();
-  }
-});
-mentionOption.addEventListener('pointerdown', event => event.preventDefault());
-mentionOption.addEventListener('click', selectAgentMention);
-
 $('composer').onsubmit = async event => {
   event.preventDefault();
   const draft = messageInput.value;
@@ -625,6 +585,7 @@ $('agent-form').onsubmit = async event => {
 
 const clearDialog = $('clear-dialog');
 $('clear-history').onclick = () => {
+  $('conversation-menu').open = false;
   const title = state.room === 'lobby' ? '聊天大厅' : '与 ' + state.peer + ' 的私聊';
   $('clear-scope').textContent = '清空「' + title + '」的已有记录，仅影响当前账号。';
   clearDialog.showModal();
@@ -688,6 +649,7 @@ function closeSummaryDialog() {
 }
 
 $('show-summary').onclick = () => {
+  $('conversation-menu').open = false;
   summarySaving = false;
   $('summary-status').textContent = '正在读取当前会话的计划…';
   $('summary-interval').disabled = true;
@@ -731,8 +693,20 @@ async function restoreSession() {
   }
 }
 
+const conversationMenu = $('conversation-menu');
+document.addEventListener('click', event => {
+  if (conversationMenu.open && !conversationMenu.contains(event.target)) conversationMenu.open = false;
+});
+conversationMenu.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !conversationMenu.open) return;
+  conversationMenu.open = false;
+  conversationMenu.querySelector('summary').focus();
+});
+
 $('messages').addEventListener('scroll', acknowledgeViewed);
 document.addEventListener('visibilitychange', acknowledgeViewed);
 
-authView();
-if (location.protocol !== 'file:') restoreSession();
+document.addEventListener('DOMContentLoaded', () => {
+  authView();
+  if (location.protocol !== 'file:') restoreSession();
+});

@@ -1,5 +1,6 @@
 """Local browser UI backed by the real TCP chat server (standard library only)."""
 import argparse
+import base64
 import json
 import queue
 import secrets
@@ -10,8 +11,10 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
+from attachments import ATTACHMENT_CHUNK_BYTES, MAX_ATTACHMENT_BYTES
 from server import ChatServer
 
 ROOT = Path(__file__).parent / "web"
@@ -24,6 +27,9 @@ class Session:
         self.sock.settimeout(5)
         self.stream = self.sock.makefile("rb")
         self.lock = threading.Lock()
+        self.reply_guard = threading.Lock()
+        self.pending = {}
+        self.closed = False
         self.events = queue.Queue()
         self.name = name
         self.last_seen = time.monotonic()
@@ -39,15 +45,57 @@ class Session:
         with self.lock:
             self.sock.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode())
 
+    def exchange(self, payload, expected):
+        request_id = "bridge-file-" + secrets.token_hex(12)
+        inbox = queue.Queue(maxsize=1)
+        with self.reply_guard:
+            if self.closed:
+                raise ConnectionError("聊天连接已关闭")
+            self.pending[request_id] = inbox
+        try:
+            self.send({**payload, "request_id": request_id})
+            try:
+                result = inbox.get(timeout=8)
+            except queue.Empty:
+                raise TimeoutError("等待 TCP 附件确认超时") from None
+        finally:
+            with self.reply_guard:
+                self.pending.pop(request_id, None)
+        if result["type"] == "error":
+            raise ValueError(result["error"])
+        if result["type"] != expected:
+            raise ConnectionError("聊天连接已关闭或附件响应无效")
+        return result
+
+    def abort_upload(self, upload_id):
+        try:
+            self.send({"type": "file_abort", "upload_id": upload_id,
+                       "request_id": "bridge-file-" + secrets.token_hex(12)})
+        except OSError:
+            pass
+
     def read(self):
         try:
             for line in self.stream:
-                self.events.put(json.loads(line))
+                event = json.loads(line)
+                request_id = event.get("request_id")
+                if isinstance(request_id, str) and request_id.startswith("bridge-file-"):
+                    with self.reply_guard:
+                        inbox = self.pending.pop(request_id, None)
+                        if inbox:
+                            inbox.put_nowait(event)
+                else:
+                    self.events.put(event)
         except (OSError, ValueError):
             pass
         finally:
             self.stream.close()
-        self.events.put({"type": "closed"})
+            with self.reply_guard:
+                self.closed = True
+                for inbox in self.pending.values():
+                    inbox.put_nowait({"type": "closed"})
+                self.pending.clear()
+            self.events.put({"type": "closed"})
 
     def close(self):
         try:
@@ -118,7 +166,80 @@ class Handler(BaseHTTPRequestHandler):
             value.close()
         raise ValueError("会话已失效，请重新登录")
 
+    def upload_attachment(self):
+        upload_id = secrets.token_hex(12)
+        try:
+            session = self.session()
+        except ValueError as exc:
+            self.reply(401, {"error": str(exc)})
+            return
+        preparing = False
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= size <= MAX_ATTACHMENT_BYTES:
+                raise ValueError("请选择一个不超过 8 MB 的非空文件")
+            name = unquote(self.headers.get("X-File-Name", ""), errors="strict")
+            self.connection.settimeout(15)
+            preparing = True
+            session.exchange({"type": "file_begin", "upload_id": upload_id, "size": size, "name": name,
+                              "room": self.headers.get("X-Room"), "peer": self.headers.get("X-Peer")}, "file_ready")
+            offset = 0
+            while offset < size:
+                chunk = self.rfile.read(min(ATTACHMENT_CHUNK_BYTES, size - offset))
+                if not chunk:
+                    raise ValueError("附件上传中断")
+                answer = session.exchange({"type": "file_chunk", "upload_id": upload_id, "offset": offset,
+                                           "content": base64.b64encode(chunk).decode("ascii")}, "file_chunk_ack")
+                offset += len(chunk)
+                if answer["received"] != offset:
+                    raise ValueError("服务端收到的附件长度不符")
+            answer = session.exchange({"type": "file_finish", "upload_id": upload_id}, "sent")
+            preparing = False
+            self.reply(200, {"ok": True, "id": answer["id"]})
+        except (OSError, ValueError) as exc:
+            self.reply(400, {"error": str(exc)})
+        finally:
+            if preparing:
+                session.abort_upload(upload_id)
+
+    def download_attachment(self):
+        try:
+            session = self.session()
+        except ValueError as exc:
+            self.reply(401, {"error": str(exc)})
+            return
+        try:
+            query = parse_qs(self.path.partition("?")[2], max_num_fields=6)
+            request = {"message_id": int(query.get("id", ["0"])[0]), "room": query.get("room", [""])[0],
+                       "peer": query.get("peer", [None])[0]}
+            attachment = session.exchange({"type": "attachment_info", **request}, "attachment_info")
+        except (OSError, ValueError):
+            self.reply(404, {"error": "附件不存在或当前账号无权查看"})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", attachment["content_type"])
+        self.send_header("Content-Length", str(attachment["size"]))
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(attachment["name"], safe=""))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        try:
+            self.end_headers()
+            offset = 0
+            while offset < attachment["size"]:
+                part = session.exchange({"type": "attachment_chunk", "offset": offset, **request}, "attachment_chunk")
+                data = base64.b64decode(part["content"], validate=True)
+                if part["offset"] != offset or len(data) != min(ATTACHMENT_CHUNK_BYTES, attachment["size"] - offset):
+                    raise ValueError("附件分块长度无效")
+                self.wfile.write(data)
+                offset += len(data)
+        except (OSError, ValueError):
+            self.close_connection = True
+
     def do_GET(self):
+        if self.path.partition("?")[0] == "/api/attachment":
+            self.download_attachment()
+            return
         if self.path == "/api/events":
             try:
                 session = self.session()
@@ -136,9 +257,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.reply(401, {"error": str(exc)})
             return
-        assets = {"/": "index.html", "/login": "index.html", "/register": "index.html",
+        assets = {"/": "index.html", "/login": "index.html", "/register": "index.html", "/settings": "index.html",
                   "/style.css": "style.css", "/app.js": "app.js", "/markdown.js": "markdown.js",
-                  "/principle.js": "principle.js"}
+                  "/principle.js": "principle.js", "/account.js": "account.js",
+                  "/attachments.js": "attachments.js", "/mentions.js": "mentions.js"}
         path = assets.get(self.path)
         if path is None:
             self.send_error(404)
@@ -154,6 +276,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_POST(self):
+        if self.path == "/api/attachment":
+            self.upload_attachment()
+            return
         if self.path not in ("/api/auth", "/api/send", "/api/logout"):
             self.send_error(404)
             return
@@ -185,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
                 if data.get("type") not in (
                     "room", "dm", "history", "list", "agent", "search", "clear_history",
                     "conversations", "resume", "mark_read", "message_detail", "summary_plan", "set_summary_plan",
+                    "mention_users", "account_settings", "set_account_email", "request_email_code",
+                    "verify_email", "set_mention_alerts",
                 ):
                     raise ValueError("消息类型无效")
                 session.send(data)

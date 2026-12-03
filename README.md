@@ -22,6 +22,22 @@ python web_app.py
 
 演示顺序可以用 Alice 设置大厅的 30 秒计划，Bob 暂时掉线，Alice 和 Carol 发几条分工消息。Bob 重新进入大厅后，先看未读定位，再打开定时总结的来源消息。
 
+## 账号设置与离线 @ 邮件提醒
+
+登录后点右上角「设置」，填写并保存选填邮箱。发送验证码、验证邮箱后，可开启「离线时收到 @ 邮件提醒」。换绑邮箱后需要重新验证。大厅输入 `@` 可选 Agent 或其他账号，列表包含离线成员。被 @ 时若账号离线且开关开启，服务端会用 SMTP 发送提醒，邮件提供消息编号。
+
+发信参数只在服务器的 PowerShell 窗口配置。验收可使用监听本机 1025 端口的测试收件箱。
+
+```powershell
+$env:CHAT_SMTP_HOST = '127.0.0.1'
+$env:CHAT_SMTP_PORT = '1025'
+$env:CHAT_SMTP_MODE = 'plain'
+$env:CHAT_SMTP_FROM = 'linkroom@example.test'
+python web_app.py
+```
+
+接真实 SMTP 时，按服务商的设置填写主机、端口和发信地址。TLS 直连用 `CHAT_SMTP_MODE=ssl`，显式升级用 `starttls`。如果服务商要求认证，在运行服务的窗口设置 `CHAT_SMTP_USERNAME` 和 `CHAT_SMTP_PASSWORD`。邮箱验证码和提醒都从服务端队列异步发送。可运行 `python -m unittest discover -s tests -p test_email_notifications.py -v` 验证整条链路。
+
 ## 可选模型 API
 
 没有 API 时，Agent 仍会真实读取授权会话记录并留下工具日志，以“基于聊天原文”方式提取摘要或待办。配置兼容 Chat Completions 的模型后，先执行真实工具，再把授权记录发送给模型。私聊中的 Agent 只读取发起者与当前对象之间的记录。用聊天框邀请 Agent 时，工具事件与回复可由会话成员查看。通过 ✦ 单独提问时，工具事件与回复只发送给发起者。模型失败会自动回退到原文提取。

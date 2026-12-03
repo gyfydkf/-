@@ -27,21 +27,65 @@
     </form>
   </div>
 </div>
-<div id="app" class="app hidden"><aside class="sidebar"><div class="side-brand"><span class="brand-mark small">✦</span><span>LinkRoom</span></div><div class="profile"><span id="avatar" class="avatar"></span><div><strong id="my-name"></strong><small><i class="dot"></i> 在线</small></div><button id="logout" title="退出登录" aria-label="退出登录">⎋</button></div><div class="section-title">会话</div><button id="lobby-nav" class="nav active"><span class="nav-icon">#</span><span>聊天大厅</span><span id="lobby-unread" class="unread-count" hidden></span></button><div class="section-title users-title">私聊 <span id="user-count">0 在线</span></div><div id="users" class="users"></div><div class="sidebar-foot">TCP Socket 聊天实验<br>Web 客户端</div></aside><main class="chat"><header class="chat-head"><div><h2 id="room-title">聊天大厅</h2><p id="room-subtitle">所有在线成员都能看到这里的消息</p></div><div class="chat-actions">
+<div id="app" class="app hidden"><aside class="sidebar"><div class="side-brand"><span class="brand-mark small">✦</span><span>LinkRoom</span></div><div class="profile"><span id="avatar" class="avatar"></span><div><strong id="my-name"></strong><small><i class="dot"></i> 在线</small></div><button id="open-settings" class="profile-settings" type="button" title="账号设置" aria-label="账号设置">设置</button><button id="logout" title="退出登录" aria-label="退出登录">⎋</button></div><div class="section-title">会话</div><button id="lobby-nav" class="nav active"><span class="nav-icon">#</span><span>聊天大厅</span><span id="lobby-unread" class="unread-count" hidden></span></button><div class="section-title users-title">私聊 <span id="user-count">0 在线</span></div><div id="users" class="users"></div><div class="sidebar-foot sidebar-demo"><button id="show-principle" class="chat-action" type="button">网络演示</button></div></aside><main id="chat-view" class="chat"><header class="chat-head"><div><h2 id="room-title">聊天大厅</h2><p id="room-subtitle">所有在线成员都能看到这里的消息</p></div><div class="chat-actions">
   <span id="connection" class="connection">● 已连接</span>
-  <button id="show-principle" class="chat-action" type="button">原理</button>
-  <button id="show-summary" class="chat-action" type="button">定时总结</button>
-  <button id="clear-history" class="chat-action" type="button">清空记录</button>
-</div></header><div id="messages" class="messages" aria-live="polite"></div><form id="composer" class="composer">
-  <input id="message-input" type="text" autocomplete="off" maxlength="2000" placeholder="发送消息，或输入 @ 提问…" aria-label="聊天消息" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-menu">
-  <div id="mention-menu" class="mention-menu" role="listbox" aria-label="提及候选" hidden>
-    <div id="mention-agent" class="mention-option" role="option" aria-selected="true">
-      <span class="mention-icon" aria-hidden="true">✦</span>
-      <span>@Agent</span>
+  <details id="conversation-menu" class="conversation-menu">
+    <summary class="chat-action" aria-label="会话操作">···</summary>
+    <div class="conversation-menu-items">
+      <button id="show-summary" class="chat-action" type="button">定时总结</button>
+      <button id="clear-history" class="chat-action" type="button">清空记录</button>
     </div>
-  </div>
+  </details>
+</div></header><button id="mention-notice" class="mention-notice" type="button" aria-live="polite" hidden>
+  <span id="mention-notice-text"></span><span class="mention-notice-action">查看消息</span>
+</button><div id="messages" class="messages" aria-live="polite"></div><form id="composer" class="composer">
+  <button id="attach-file" class="composer-control" type="button" title="发送图片或文件" aria-label="发送图片或文件">+</button>
+  <input id="attachment-input" type="file" hidden>
+  <input id="message-input" type="text" autocomplete="off" maxlength="2000" placeholder="发送消息，或输入 @ 提及成员…" aria-label="聊天消息" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-menu" aria-describedby="compose-hint">
+  <div id="mention-menu" class="mention-menu" role="listbox" aria-label="提及候选" hidden></div>
   <button class="send" type="submit">发送</button>
-</form><div class="compose-hint">Enter 发送 · 输入 @ 可选择 Agent</div></main><button id="robot" class="robot" aria-label="打开 Agent 对话" title="打开 Agent 对话">✦</button><section id="agent-panel" class="agent-panel hidden" aria-label="Agent 对话"><header><div><strong>✦ Agent 助手</strong><small id="agent-scope">当前：聊天大厅</small></div><button id="agent-close" aria-label="关闭">×</button></header><div id="agent-messages" class="agent-messages"><div class="agent-note">我可以基于当前会话的聊天记录做摘要、提取待办或回答问题。工具调用会显示在这里。</div></div><form id="agent-form"><input id="agent-input" placeholder="问我关于当前会话的问题…" maxlength="2000"><button type="submit">发送</button></form></section><div id="toast" role="status"></div></div>
+</form>
+<div id="attachment-upload" class="attachment-upload" role="status" hidden>
+  <progress id="attachment-progress" max="100" value="0" aria-label="附件上传进度"></progress>
+  <span id="attachment-progress-label"></span>
+</div>
+<div id="compose-hint" class="compose-hint">Enter 发送 · 输入 @ 提及成员或 Agent</div></main>
+<main id="account-view" class="chat account-view hidden" aria-labelledby="account-title">
+  <header class="chat-head">
+    <div><h2 id="account-title">账号设置</h2><p id="account-name"></p></div>
+    <div class="chat-actions"><button id="back-to-chat" class="chat-action" type="button">返回聊天</button></div>
+  </header>
+  <div class="account-content">
+    <section aria-labelledby="email-title">
+      <h3 id="email-title">邮箱</h3>
+      <form id="account-email-form" method="post">
+        <label for="account-email">收件地址（选填）</label>
+        <div class="account-field">
+          <input id="account-email" type="email" name="email" autocomplete="email" placeholder="name@example.com" maxlength="254" disabled>
+          <button id="save-account-email" type="submit" class="chat-action" disabled>保存邮箱</button>
+        </div>
+      </form>
+      <p id="account-email-state" class="account-state"></p>
+      <div id="account-verify-controls" hidden>
+        <form id="account-verify-form" method="post">
+          <label for="account-code">邮箱验证码</label>
+          <div class="account-field">
+            <input id="account-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位验证码" required disabled>
+            <button id="verify-account-email" class="chat-action" type="submit" disabled>验证</button>
+          </div>
+        </form>
+        <button id="send-account-code" class="account-text-button" type="button" disabled>发送验证码</button>
+      </div>
+    </section>
+    <section aria-labelledby="alerts-title">
+      <h3 id="alerts-title">通知</h3>
+      <label class="account-switch"><input id="mention-alerts" type="checkbox" role="switch" disabled> 离线时收到 @ 邮件提醒</label>
+      <p>大厅有人提及你且你离线时，提醒会发到已验证的邮箱。</p>
+    </section>
+    <p id="account-notice" role="status" aria-live="polite"></p>
+  </div>
+</main>
+<button id="robot" class="robot" type="button" title="打开 Agent 私密对话"><span class="robot-glyph" aria-hidden="true">✦</span>私问 Agent</button><section id="agent-panel" class="agent-panel hidden" aria-label="Agent 对话"><header><div><strong>✦ Agent 助手</strong><small id="agent-scope">当前：聊天大厅</small></div><button id="agent-close" aria-label="关闭">×</button></header><div id="agent-messages" class="agent-messages"><div class="agent-note">我可以基于当前会话的聊天记录做摘要、提取待办或回答问题。工具调用会显示在这里。</div></div><form id="agent-form"><input id="agent-input" placeholder="问我关于当前会话的问题…" maxlength="2000"><button type="submit">发送</button></form></section><div id="toast" role="status"></div></div>
 <dialog id="clear-dialog" class="chat-dialog" aria-labelledby="clear-title">
   <header class="dialog-header"><h2 id="clear-title">清空记录</h2></header>
   <p id="clear-scope"></p>
@@ -115,5 +159,8 @@
 </dialog>
 <script src="markdown.js"></script>
 <script src="app.js"></script>
+<script src="mentions.js"></script>
+<script src="account.js"></script>
+<script src="attachments.js"></script>
 <script src="principle.js"></script>
 </body></html>
