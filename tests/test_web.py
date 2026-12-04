@@ -232,6 +232,9 @@ class WebFlow(unittest.TestCase):
         self.collab_request(bob, "mark_read", "read_marked", room="lobby", through_id=late)
         conversations = self.collab_request(bob, "conversations")["conversations"]
         self.assertEqual({row["room"]: row["unread"] for row in conversations}, {"lobby": 0, "dm": 1})
+        self.assertEqual({row["room"]: row["preview"] for row in conversations},
+                         {"lobby": "分页后到达", "dm": "私聊未读"})
+        self.assertTrue(all(row["preview_time"] for row in conversations))
         carol_conversations = self.collab_request(carol, "conversations")["conversations"]
         self.assertEqual([row["room"] for row in carol_conversations], ["lobby"])
 

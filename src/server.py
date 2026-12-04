@@ -21,9 +21,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 if __package__:
+    from .model_profile import load_model_profile
     from .attachments import ATTACHMENT_CHUNK_BYTES, UPLOAD_TYPES, FileUpload
     from .email_notifications import EmailNotifications
 else:
+    from model_profile import load_model_profile
     from attachments import ATTACHMENT_CHUNK_BYTES, UPLOAD_TYPES, FileUpload
     from email_notifications import EmailNotifications
 
@@ -64,6 +66,27 @@ def model_config():
     except ValueError:
         return None, "invalid CHAT_MODEL_URL (expected http:// or https://)"
     return (url, model, api_key, endpoint.hostname), None
+
+
+def stream_final_answer(response):
+    """Accumulate final-answer deltas only; an incomplete stream triggers fallback."""
+    parts = []
+    for line in response:
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            return "".join(parts)
+        if not payload:
+            continue
+        chunk = json.loads(payload)
+        if chunk.get("error"):
+            raise ValueError("model stream failed")
+        for choice in chunk.get("choices") or []:
+            text = (choice.get("delta") or {}).get("content")
+            if isinstance(text, str):
+                parts.append(text)
+    raise ValueError("incomplete model stream")
 
 
 def now():
@@ -302,7 +325,7 @@ class ChatServer:
                            CASE WHEN room='lobby' THEN '' WHEN sender=? THEN target ELSE sender END AS peer
                     FROM messages
                     WHERE room='lobby' OR (room='dm' AND (sender=? OR target=?))
-                )
+                ), grouped AS (
                 SELECT v.room, v.peer, MAX(v.id) AS latest,
                        SUM(CASE WHEN v.id>COALESCE(r.through_id,0) AND (v.sender<>? OR v.is_agent)
                                 THEN 1 ELSE 0 END) AS unread
@@ -310,7 +333,11 @@ class ChatServer:
                 LEFT JOIN cleared_history c ON c.actor=? AND c.room=v.room AND c.peer=v.peer
                 LEFT JOIN read_positions r ON r.actor=? AND r.room=v.room AND r.peer=v.peer
                 WHERE v.id>COALESCE(c.through_id,0)
-                GROUP BY v.room, v.peer ORDER BY latest DESC
+                GROUP BY v.room, v.peer
+                )
+                SELECT g.*, substr(m.text, 1, 60) AS preview, m.time AS preview_time
+                FROM grouped g JOIN messages m ON m.id=g.latest
+                ORDER BY g.latest DESC
             """, (actor, actor, actor, actor, actor, actor)).fetchall()
         return {"type": "conversations", "conversations": [dict(row) for row in rows]}
 
@@ -530,11 +557,17 @@ class ChatServer:
                 {"role":"user","content":"\n".join(lines)}]}
             if host == "api.deepseek.com":
                 body["thinking"] = {"type": "disabled"}
+            bailian = host.endswith(".maas.aliyuncs.com") and model == "qwen4-max"
+            if bailian:
+                body.update(stream=True, enable_thinking=True)
             try:
                 req = urllib.request.Request(url, data=json.dumps(body).encode(),
                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + api_key})
-                with urllib.request.urlopen(req, timeout=12) as response:
-                    content = json.load(response)["choices"][0]["message"]["content"]
+                with urllib.request.urlopen(req, timeout=60 if bailian else 12) as response:
+                    if bailian:
+                        content = stream_final_answer(response)
+                    else:
+                        content = json.load(response)["choices"][0]["message"]["content"]
                     answer = FENCED_CODE.sub("", content).strip() if isinstance(content, str) else ""
                 if answer:
                     print(f"MODEL OK: {host} / {model}", flush=True)
@@ -825,6 +858,7 @@ def main():
     parser.add_argument("--port",type=int,default=8765)
     parser.add_argument("--db",default="chat.db")
     args=parser.parse_args()
+    load_model_profile()
     server=ChatServer(args.host,args.port,args.db)
     try:
         server.start()

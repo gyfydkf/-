@@ -78,6 +78,7 @@ function showAppPage() {
   if (inSettings) {
     document.title = '账号设置 · LinkRoom';
     $('agent-panel').classList.add('hidden');
+    $('robot').setAttribute('aria-expanded', 'false');
     resetAccountSettings();
     $('account-name').textContent = state.name;
     withAccountRequest('account_settings');

@@ -260,10 +260,29 @@ function setRoom(room, peer = null) {
   renderAgentEntries();
 }
 
+const inboxClock = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit'});
+const inboxDate = new Intl.DateTimeFormat('zh-CN', {month: 'numeric', day: 'numeric'});
+
+function updateInboxLine(preview, clock, conversation, fallback) {
+  preview.textContent = conversation?.preview || fallback;
+  preview.title = preview.textContent;
+  const date = new Date(conversation?.preview_time);
+  if (Number.isNaN(date.getTime())) {
+    clock.textContent = '';
+    clock.removeAttribute('datetime');
+    return;
+  }
+  clock.dateTime = date.toISOString();
+  const formatter = date.toDateString() === new Date().toDateString() ? inboxClock : inboxDate;
+  clock.textContent = formatter.format(date);
+}
+
 function renderConversations() {
   const online = new Set(state.online);
   $('user-count').textContent = online.size + ' 在线';
-  const lobbyCount = state.conversations.get('lobby')?.unread || 0;
+  const lobby = state.conversations.get('lobby');
+  updateInboxLine($('lobby-preview'), $('lobby-time'), lobby, '暂无消息');
+  const lobbyCount = lobby?.unread || 0;
   const badge = $('lobby-unread');
   badge.textContent = lobbyCount > 99 ? '99+' : lobbyCount;
   badge.hidden = !lobbyCount;
@@ -274,7 +293,8 @@ function renderConversations() {
   peers.delete(state.name);
   host.replaceChildren();
   for (const name of peers) {
-    const unread = state.conversations.get(conversationKey('dm', name))?.unread || 0;
+    const conversation = state.conversations.get(conversationKey('dm', name));
+    const unread = conversation?.unread || 0;
     const button = document.createElement('button');
     button.className = 'user' + (state.peer === name ? ' active' : '');
     button.dataset.name = name;
@@ -288,7 +308,15 @@ function renderConversations() {
     label.textContent = name;
     const dot = document.createElement('span');
     dot.className = 'status' + (online.has(name) ? '' : ' offline');
-    button.append(avatar, label, dot);
+    const copy = document.createElement('span');
+    copy.className = 'inbox-copy';
+    const snippet = document.createElement('span');
+    snippet.className = 'inbox-snippet';
+    const clock = document.createElement('time');
+    clock.className = 'inbox-time';
+    updateInboxLine(snippet, clock, conversation, '开始私聊');
+    copy.append(label, snippet);
+    button.append(avatar, copy, clock, dot);
     if (unread) {
       const count = document.createElement('span');
       count.className = 'unread-count';
@@ -354,8 +382,9 @@ function showLogin(message) {
   $('messages').replaceChildren();
   $('agent-messages').replaceChildren(agentNote);
   $('agent-panel').classList.add('hidden');
+  $('robot').setAttribute('aria-expanded', 'false');
   $('users').replaceChildren();
-  $('user-count').textContent = '0';
+  renderConversations();
   $('app').classList.add('hidden');
   $('login').classList.remove('hidden');
   authView().textContent = message;
@@ -564,8 +593,16 @@ $('composer').onsubmit = async event => {
     toast(error.message);
   }
 };
-$('robot').onclick = () => $('agent-panel').classList.toggle('hidden');
-$('agent-close').onclick = () => $('agent-panel').classList.add('hidden');
+function toggleAgent(open) {
+  $('agent-panel').classList.toggle('hidden', !open);
+  $('robot').setAttribute('aria-expanded', String(open));
+  (open ? $('agent-input') : $('robot')).focus({preventScroll: true});
+}
+$('robot').onclick = () => toggleAgent($('agent-panel').classList.contains('hidden'));
+$('agent-close').onclick = () => toggleAgent(false);
+$('agent-panel').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.isComposing) toggleAgent(false);
+});
 $('agent-form').onsubmit = async event => {
   event.preventDefault();
   const input = $('agent-input');
