@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, unquote
 
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 from attachments import ATTACHMENT_CHUNK_BYTES, MAX_ATTACHMENT_BYTES
+from model_profile import load_model_profile
 from server import ChatServer
 
 ROOT = Path(__file__).parent / "web"
@@ -258,18 +259,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(401, {"error": str(exc)})
             return
         assets = {"/": "index.html", "/login": "index.html", "/register": "index.html", "/settings": "index.html",
+                  "/themes.css": "themes.css", "/themes.js": "themes.js", "/theme-art.webp": "theme-art.webp",
                   "/style.css": "style.css", "/app.js": "app.js", "/markdown.js": "markdown.js",
                   "/principle.js": "principle.js", "/account.js": "account.js",
                   "/attachments.js": "attachments.js", "/mentions.js": "mentions.js"}
+        for theme in ("gallery", "blueprint", "downhill", "woodcut", "radio"):
+            filename = f"login-{theme}.webp"
+            assets["/" + filename] = filename
         path = assets.get(self.path)
         if path is None:
             self.send_error(404)
             return
         content = (ROOT / path).read_bytes()
         mime = {".html": "text/html", ".css": "text/css",
-                ".js": "application/javascript"}[Path(path).suffix]
+                ".js": "application/javascript", ".webp": "image/webp"}[Path(path).suffix]
         self.send_response(200)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if mime == "image/webp" else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(content)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -326,6 +331,7 @@ def main():
     parser.add_argument("--db", default=str(Path(__file__).parent / "chat.db"), help="SQLite path; :memory: for an isolated preview")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    load_model_profile()
     chat = ChatServer(port=0, database=args.db)
     worker = threading.Thread(target=chat.start, daemon=True)
     worker.start()
