@@ -1,6 +1,119 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LinkRoom · 智能聊天室</title><link rel="stylesheet" href="style.css"></head>
 <body>
-<div id="login" class="login-wrap"><div class="login-card"><div class="brand-mark">✦</div><h1>LinkRoom</h1><p>和同伴保持连接，让想法自由流动。</p><form id="auth-form"><label>用户名<input id="username" autocomplete="username" placeholder="例如 alice" required pattern="[A-Za-z0-9_]{3,24}"></label><label>密码<input id="password" type="password" autocomplete="current-password" minlength="8" required placeholder="至少 8 位"></label><div id="auth-error" class="error"></div><button class="primary" type="submit" data-action="login">登录</button><button class="secondary" type="button" id="register">注册新账号</button></form><small>本地课程演示 · 消息经真实 TCP Socket 传输</small></div></div>
-<div id="app" class="app hidden"><aside class="sidebar"><div class="side-brand"><span class="brand-mark small">✦</span><span>LinkRoom</span></div><div class="profile"><span id="avatar" class="avatar"></span><div><strong id="my-name"></strong><small><i class="dot"></i> 在线</small></div><button id="logout" title="退出登录" aria-label="退出登录">⎋</button></div><div class="section-title">会话</div><button id="lobby-nav" class="nav active"><span class="nav-icon">#</span><span>聊天大厅</span></button><div class="section-title users-title">在线成员 <span id="user-count">0</span></div><div id="users" class="users"></div><div class="sidebar-foot">TCP Socket 聊天实验<br>Web 客户端</div></aside><main class="chat"><header class="chat-head"><div><h2 id="room-title">聊天大厅</h2><p id="room-subtitle">所有在线成员都能看到这里的消息</p></div><span id="connection" class="connection">● 已连接</span></header><div id="messages" class="messages" aria-live="polite"></div><form id="composer" class="composer"><input id="message-input" autocomplete="off" maxlength="2000" placeholder="发送消息，或输入 @Agent 提问…"><button class="send" type="submit">发送</button></form><div class="compose-hint">Enter 发送 · 在大厅或私聊输入 @Agent 可让机器人读取当前会话</div></main><button id="robot" class="robot" aria-label="打开 Agent 对话" title="打开 Agent 对话">✦</button><section id="agent-panel" class="agent-panel hidden" aria-label="Agent 对话"><header><div><strong>✦ Agent 助手</strong><small id="agent-scope">当前：聊天大厅</small></div><button id="agent-close" aria-label="关闭">×</button></header><div id="agent-messages" class="agent-messages"><div class="agent-note">我可以基于当前会话的聊天记录做摘要、提取待办或回答问题。工具调用会显示在这里。</div></div><form id="agent-form"><input id="agent-input" placeholder="问我关于当前会话的问题…" maxlength="2000"><button type="submit">发送</button></form></section><div id="toast" role="status"></div></div>
-<script src="app.js"></script></body></html>
+<div id="login" class="login-wrap">
+  <div class="login-card">
+    <div class="brand-mark" aria-hidden="true">✦</div>
+    <h1>LinkRoom</h1>
+    <p>基于 TCP Socket 的实时聊天室</p>
+
+    <form id="auth-form" class="auth-form" data-auth="login" method="post" aria-labelledby="login-title">
+      <h2 id="login-title">登录</h2>
+      <label>用户名 <input id="username" name="username" autocomplete="username" placeholder="例如 alice" required pattern="[A-Za-z0-9_]{3,24}" maxlength="24"></label>
+      <label>密码 <input id="password" name="password" type="password" autocomplete="current-password" placeholder="输入密码" required minlength="8" maxlength="128"></label>
+      <div id="auth-error" class="error" role="alert"></div>
+      <button class="primary" type="submit">登录</button>
+      <p class="auth-switch">没有账号？<a id="register" href="/register">注册</a></p>
+    </form>
+
+    <form id="register-form" class="auth-form hidden" data-auth="register" method="post" aria-labelledby="register-title">
+      <h2 id="register-title">注册账号</h2>
+      <label>用户名 <input id="register-username" name="username" autocomplete="username" placeholder="3–24 位字母、数字或下划线" required pattern="[A-Za-z0-9_]{3,24}" maxlength="24"></label>
+      <label>密码 <input id="register-password" name="password" type="password" autocomplete="new-password" placeholder="至少 8 位" required minlength="8" maxlength="128"></label>
+      <label>确认密码 <input id="confirm-password" name="confirmation" type="password" autocomplete="new-password" placeholder="再输入一次密码" required minlength="8" maxlength="128"></label>
+      <div id="register-error" class="error" role="alert"></div>
+      <button class="primary" type="submit">创建账号</button>
+      <p class="auth-switch">已有账号？<a id="go-login" href="/login">返回登录</a></p>
+    </form>
+  </div>
+</div>
+<div id="app" class="app hidden"><aside class="sidebar"><div class="side-brand"><span class="brand-mark small">✦</span><span>LinkRoom</span></div><div class="profile"><span id="avatar" class="avatar"></span><div><strong id="my-name"></strong><small><i class="dot"></i> 在线</small></div><button id="logout" title="退出登录" aria-label="退出登录">⎋</button></div><div class="section-title">会话</div><button id="lobby-nav" class="nav active"><span class="nav-icon">#</span><span>聊天大厅</span><span id="lobby-unread" class="unread-count" hidden></span></button><div class="section-title users-title">私聊 <span id="user-count">0 在线</span></div><div id="users" class="users"></div><div class="sidebar-foot">TCP Socket 聊天实验<br>Web 客户端</div></aside><main class="chat"><header class="chat-head"><div><h2 id="room-title">聊天大厅</h2><p id="room-subtitle">所有在线成员都能看到这里的消息</p></div><div class="chat-actions">
+  <span id="connection" class="connection">● 已连接</span>
+  <button id="show-principle" class="chat-action" type="button">原理</button>
+  <button id="show-summary" class="chat-action" type="button">定时总结</button>
+  <button id="clear-history" class="chat-action" type="button">清空记录</button>
+</div></header><div id="messages" class="messages" aria-live="polite"></div><form id="composer" class="composer">
+  <input id="message-input" type="text" autocomplete="off" maxlength="2000" placeholder="发送消息，或输入 @ 提问…" aria-label="聊天消息" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mention-menu">
+  <div id="mention-menu" class="mention-menu" role="listbox" aria-label="提及候选" hidden>
+    <div id="mention-agent" class="mention-option" role="option" aria-selected="true">
+      <span class="mention-icon" aria-hidden="true">✦</span>
+      <span>@Agent</span>
+    </div>
+  </div>
+  <button class="send" type="submit">发送</button>
+</form><div class="compose-hint">Enter 发送 · 输入 @ 可选择 Agent</div></main><button id="robot" class="robot" aria-label="打开 Agent 对话" title="打开 Agent 对话">✦</button><section id="agent-panel" class="agent-panel hidden" aria-label="Agent 对话"><header><div><strong>✦ Agent 助手</strong><small id="agent-scope">当前：聊天大厅</small></div><button id="agent-close" aria-label="关闭">×</button></header><div id="agent-messages" class="agent-messages"><div class="agent-note">我可以基于当前会话的聊天记录做摘要、提取待办或回答问题。工具调用会显示在这里。</div></div><form id="agent-form"><input id="agent-input" placeholder="问我关于当前会话的问题…" maxlength="2000"><button type="submit">发送</button></form></section><div id="toast" role="status"></div></div>
+<dialog id="clear-dialog" class="chat-dialog" aria-labelledby="clear-title">
+  <header class="dialog-header"><h2 id="clear-title">清空记录</h2></header>
+  <p id="clear-scope"></p>
+  <form method="dialog" class="dialog-actions">
+    <button class="chat-action" value="cancel">取消</button>
+    <button id="confirm-clear" class="dialog-primary" type="button">确认清空</button>
+  </form>
+</dialog>
+
+<dialog id="summary-dialog" class="chat-dialog" aria-labelledby="summary-title">
+  <header class="dialog-header">
+    <h2 id="summary-title">定时总结</h2>
+    <form method="dialog"><button class="dialog-close" aria-label="关闭定时总结设置">×</button></form>
+  </header>
+  <p id="summary-status" aria-live="polite"></p>
+  <form id="summary-form" method="post">
+    <label for="summary-interval">总结间隔</label>
+    <select id="summary-interval" name="interval" disabled>
+      <option value="0">关闭</option>
+      <option value="30">30 秒（验收演示）</option>
+      <option value="300">5 分钟</option>
+      <option value="1800">30 分钟</option>
+      <option value="3600">1 小时</option>
+    </select>
+    <p>开启后，Agent 按间隔总结新增消息，并发到当前会话。</p>
+    <footer class="dialog-actions"><button id="summary-save" class="dialog-primary" type="submit" disabled>保存</button></footer>
+  </form>
+</dialog>
+
+<dialog id="principle-dialog" class="chat-dialog principle-dialog" aria-labelledby="principle-title">
+  <header class="dialog-header">
+    <h2 id="principle-title">跟着一条消息走</h2>
+    <form method="dialog"><button class="dialog-close" aria-label="关闭原理动画" autofocus>×</button></form>
+  </header>
+
+  <div class="principle-toolbar">
+    <div class="principle-modes" role="group" aria-label="选择演示场景">
+      <button class="chat-action" type="button" data-principle-mode="lobby" aria-pressed="true">大厅广播</button>
+      <button class="chat-action" type="button" data-principle-mode="dm" aria-pressed="false">发给 Bob</button>
+    </div>
+    <span id="principle-progress"></span>
+  </div>
+
+  <div id="principle-route" class="principle-route">
+    <div class="principle-wire" aria-hidden="true"><span></span></div>
+    <ol id="principle-flow" class="principle-flow" aria-label="消息路径">
+      <li>Alice 浏览器</li><li>HTTP 桥接</li><li>TCP 服务端</li><li>接收端</li>
+    </ol>
+  </div>
+
+  <div class="principle-stage">
+    <section class="principle-inspector" aria-labelledby="principle-step">
+      <h3 id="principle-step" aria-live="polite"></h3>
+      <p id="principle-explain" class="principle-explain"></p>
+      <div class="principle-sample">
+        <span id="principle-caption"></span>
+        <div id="principle-payload" class="principle-payload"></div>
+      </div>
+    </section>
+    <aside class="principle-viewers" aria-label="其他成员的视角">
+      <div data-principle-viewer="bob"><strong>Bob</strong><p></p></div>
+      <div data-principle-viewer="carol"><strong>Carol</strong><p></p></div>
+    </aside>
+  </div>
+
+  <footer class="dialog-actions principle-controls">
+    <button id="principle-prev" class="chat-action" type="button">上一步</button>
+    <button id="principle-play" class="dialog-primary" type="button">播放</button>
+    <button id="principle-next" class="chat-action" type="button">下一步</button>
+  </footer>
+</dialog>
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+<script src="principle.js"></script>
+</body></html>
