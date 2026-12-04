@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -18,6 +19,13 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
+
+if __package__:
+    from .attachments import ATTACHMENT_CHUNK_BYTES, UPLOAD_TYPES, FileUpload
+    from .email_notifications import EmailNotifications
+else:
+    from attachments import ATTACHMENT_CHUNK_BYTES, UPLOAD_TYPES, FileUpload
+    from email_notifications import EmailNotifications
 
 MAX_LINE = 65536
 MAX_TEXT = 2000
@@ -84,7 +92,8 @@ class ChatServer:
                 CREATE TABLE IF NOT EXISTS messages (
                     id INTEGER PRIMARY KEY, time TEXT NOT NULL, sender TEXT NOT NULL,
                     room TEXT NOT NULL, target TEXT, text TEXT NOT NULL,
-                    is_agent INTEGER NOT NULL DEFAULT 0, summary_sources TEXT);
+                    is_agent INTEGER NOT NULL DEFAULT 0, summary_sources TEXT, attachment TEXT);
+                CREATE TABLE IF NOT EXISTS attachments (message_id INTEGER PRIMARY KEY, content BLOB NOT NULL);
                 CREATE INDEX IF NOT EXISTS msg_room ON messages(room,id);
                 CREATE INDEX IF NOT EXISTS msg_dm ON messages(sender,target,id);
                 CREATE TABLE IF NOT EXISTS offline (
@@ -111,6 +120,9 @@ class ChatServer:
                 self.db.execute("ALTER TABLE messages ADD COLUMN is_agent INTEGER NOT NULL DEFAULT 0")
             if "summary_sources" not in columns:
                 self.db.execute("ALTER TABLE messages ADD COLUMN summary_sources TEXT")
+            if "attachment" not in columns:
+                self.db.execute("ALTER TABLE messages ADD COLUMN attachment TEXT")
+        self.mail = EmailNotifications(self.db, self.lock, self.stopped)
 
     def start(self):
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -121,6 +133,7 @@ class ChatServer:
         self.port = self.listener.getsockname()[1]
         self.summary_worker = threading.Thread(target=self.summary_loop, daemon=True)
         self.summary_worker.start()
+        self.mail.start()
         self.ready.set()
         print(f"SERVER listening {self.host}:{self.port}", flush=True)
         config, problem = model_config()
@@ -152,6 +165,7 @@ class ChatServer:
             self.online.clear()
         if self.summary_worker:
             self.summary_worker.join(timeout=1)
+        self.mail.join()
 
     def send(self, conn, guard, payload):
         data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
@@ -201,11 +215,12 @@ class ChatServer:
         with self.lock, self.db:
             return self.insert_message(sender, room, target, text, is_agent=is_agent)
 
-    def insert_message(self, sender, room, target, text, *, is_agent=False, summary_sources=None):
+    def insert_message(self, sender, room, target, text, *, is_agent=False, summary_sources=None, attachment=None):
         cur = self.db.execute("""
-            INSERT INTO messages(time,sender,room,target,text,is_agent,summary_sources) VALUES (?,?,?,?,?,?,?)
+            INSERT INTO messages(time,sender,room,target,text,is_agent,summary_sources,attachment) VALUES (?,?,?,?,?,?,?,?)
         """, (now(), sender, room, target, text, is_agent,
-              json.dumps(summary_sources) if summary_sources is not None else None))
+              json.dumps(summary_sources) if summary_sources is not None else None,
+              json.dumps(attachment, ensure_ascii=False) if attachment is not None else None))
         return dict(self.db.execute("SELECT * FROM messages WHERE id=?", (cur.lastrowid,)).fetchone())
 
     def history_peer(self, room, peer):
@@ -583,6 +598,67 @@ class ChatServer:
             return "summary"
         return "qa"
 
+    def attachment_reply(self, actor, data):
+        message_id = data.get("message_id")
+        room, peer = data.get("room"), data.get("peer")
+        with self.lock:
+            message = self.message_detail(actor, room, peer, message_id)["message"]
+            if not message["attachment"]:
+                raise ValueError("这条消息没有附件")
+            attachment = json.loads(message["attachment"])
+            if data["type"] == "attachment_info":
+                return {"type": "attachment_info", **attachment}
+            offset = data.get("offset")
+            if type(offset) is not int or not 0 <= offset < attachment["size"]:
+                raise ValueError("附件分块位置无效")
+            row = self.db.execute("SELECT substr(content,?,?) AS chunk FROM attachments WHERE message_id=?",
+                                  (offset + 1, ATTACHMENT_CHUNK_BYTES, message_id)).fetchone()
+        if not row or not row["chunk"]:
+            raise ValueError("附件内容不可用")
+        return {"type": "attachment_chunk", "offset": offset,
+                "content": base64.b64encode(row["chunk"]).decode("ascii")}
+
+    def upload_action(self, actor, data, upload):
+        kind = data["type"]
+        if kind == "file_begin":
+            if upload:
+                raise ValueError("已有一个附件正在上传")
+            room = data.get("room")
+            peer = self.history_peer(room, data.get("peer")) or None
+            if room == "dm":
+                self.require_dm_recipient(actor, peer)
+            upload = FileUpload(room, peer, data.get("name"), data.get("size"), data.get("upload_id"))
+            return {"type": "file_ready", "upload_id": upload.id}, upload
+
+        if not upload or data.get("upload_id") != upload.id:
+            raise ValueError("附件上传已失效")
+        if kind == "file_chunk":
+            received = upload.accept(data.get("offset"), data.get("content"))
+            return {"type": "file_chunk_ack", "received": received}, upload
+        if kind == "file_abort":
+            upload.close()
+            return {"type": "file_aborted"}, None
+
+        content, metadata = upload.finish()
+        label = "图片" if metadata["content_type"].startswith("image/") else "文件"
+        with self.lock, self.db:
+            message = self.insert_message(actor, upload.room, upload.peer, f'[{label}] {metadata["name"]}',
+                                          attachment=metadata)
+            self.db.execute("INSERT INTO attachments(message_id,content) VALUES (?,?)", (message["id"], content))
+        upload.close()
+        if upload.room == "dm":
+            self.deliver_dm(message)
+        else:
+            self.broadcast({"type": "message", "message": message})
+        return {"type": "sent", "id": message["id"]}, None
+
+    def require_dm_recipient(self, actor, peer):
+        if not isinstance(peer, str) or not NAME.fullmatch(peer) or peer == actor:
+            raise ValueError("无效的私聊对象")
+        with self.lock:
+            if not self.db.execute("SELECT 1 FROM users WHERE name=?", (peer,)).fetchone():
+                raise ValueError("用户不存在")
+
     def dispatch(self, actor, data):
         kind = data.get("type")
         if kind == "list":
@@ -591,6 +667,8 @@ class ChatServer:
             return {"type":"users","users":names}
         if kind == "ping":
             return {"type":"pong","sent":data.get("sent"),"server_time":now()}
+        if kind in ("attachment_info", "attachment_chunk"):
+            return self.attachment_reply(actor, data)
         if kind == "agent":
             room, peer, question = data.get("room","lobby"), data.get("peer"), data.get("text","")
             if not isinstance(question,str) or not question.strip() or len(question)>MAX_TEXT:
@@ -600,6 +678,23 @@ class ChatServer:
             return {"type":"sent"}
         if kind == "conversations":
             return self.conversation_list(actor)
+        if kind == "mention_users":
+            with self.lock:
+                names = [row["name"] for row in self.db.execute(
+                    "SELECT name FROM users WHERE name<>? AND LOWER(name)<>'agent' ORDER BY name COLLATE NOCASE",
+                    (actor,),
+                )]
+            return {"type": "mention_users", "users": names}
+        if kind == "account_settings":
+            return self.mail.status(actor)
+        if kind == "set_account_email":
+            return self.mail.update_address(actor, data.get("email"))
+        if kind == "request_email_code":
+            return self.mail.request_code(actor)
+        if kind == "verify_email":
+            return self.mail.verify_code(actor, data.get("code"))
+        if kind == "set_mention_alerts":
+            return self.mail.set_alerts(actor, data.get("enabled"))
         if kind in ("resume", "mark_read", "message_detail", "summary_plan", "set_summary_plan"):
             room, peer = data.get("room", "lobby"), data.get("peer")
             if kind == "resume":
@@ -628,18 +723,16 @@ class ChatServer:
             room, peer = "lobby", None
             if kind == "dm":
                 room, peer = "dm", data.get("to", "")
-                if not isinstance(peer, str) or not NAME.fullmatch(peer) or peer == actor:
-                    raise ValueError("无效的私聊对象")
-                with self.lock:
-                    exists = self.db.execute("SELECT 1 FROM users WHERE name=?", (peer,)).fetchone()
-                if not exists:
-                    raise ValueError("用户不存在")
-            message = self.save_message(actor, room, peer, text)
+                self.require_dm_recipient(actor, peer)
+            with self.lock, self.db:
+                message = self.insert_message(actor, room, peer, text)
+                if room == "lobby":
+                    self.mail.queue_mentions(message, self.online)
             if room == "dm":
                 self.deliver_dm(message)
             else:
                 self.broadcast({"type": "message", "message": message})
-            command = re.search(r"@Agent\b\s*(.*)", text, re.I)
+            command = re.search(r"(?<![A-Za-z0-9_.%+@-])@Agent\b\s*(.*)", text, re.I)
             if command:
                 question = command.group(1).strip()
                 threading.Thread(target=self.safe_agent,
@@ -656,6 +749,7 @@ class ChatServer:
 
     def handle(self,conn,addr):
         actor=None
+        upload = None
         guard = threading.RLock()
         conn.settimeout(60)
         try:
@@ -705,14 +799,19 @@ class ChatServer:
                                     self.db.execute("DELETE FROM offline WHERE recipient=? AND message_id=?",
                                                     (name, msg["id"]))
                             continue
-                        answer=self.dispatch(actor,data)
-                        self.send(conn,guard,{**answer,"request_id":request_id})
+                        if data.get("type") in UPLOAD_TYPES:
+                            answer, upload = self.upload_action(actor, data, upload)
+                        else:
+                            answer = self.dispatch(actor, data)
+                        self.send(conn, guard, {**answer, "request_id": request_id})
                     except (ValueError,TypeError,sqlite3.Error,json.JSONDecodeError) as exc:
                         self.send(conn,guard,{"type":"error","error":str(exc),
                                               "request_id":data.get("request_id") if isinstance(data,dict) else None})
         except (OSError,ValueError) as exc:
             print(f"DISCONNECT {actor or addr} {type(exc).__name__}: {exc}",flush=True)
         finally:
+            if upload:
+                upload.close()
             with self.lock:
                 if actor and self.online.get(actor,(None,))[0] is conn:
                     del self.online[actor]
